@@ -155,6 +155,30 @@ def dong_slug(name: str) -> str:
     return romaja(name)
 
 
+
+import time as _time
+
+# 오늘 날짜(한국시간) — 정적 가이드에 지난 행사가 남지 않게 거른다 (2026-12-13)
+_KST_TODAY = _time.strftime("%Y-%m-%d", _time.gmtime(_time.time() + 9 * 3600))
+
+
+def _event_end_iso(e):
+    """행사 종료일 YYYY-MM-DD. b → a → 기간 문자열 순서로 읽는다."""
+    for k in ("b", "a"):
+        v = str(e.get(k) or "")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", v):
+            return v
+    ds = re.findall(r"(\d{4})[.\-](\d{1,2})[.\-](\d{1,2})", str(e.get("period") or ""))
+    if ds:
+        y, m, d = ds[-1]
+        return f"{y}-{int(m):02d}-{int(d):02d}"
+    return ""
+
+
+def _event_not_past(e):
+    end = _event_end_iso(e)
+    return (not end) or end >= _KST_TODAY
+
 # ────────────────────────────────────────────────────────── DATA 파싱
 def _extract_object(src: str, marker: str = "const DATA"):
     i = src.index(marker)
@@ -432,7 +456,8 @@ class Site:
         self.park_extra = [p for p in self.parks
                            if (p.get("n"), p.get("addr")) not in {(q.get("n"), q.get("addr")) for q in self.park}]
         self.kids = [k for k in (self.data.get("kids") or []) if isinstance(k, dict)]
-        self.events = [e for e in (self.data.get("events") or []) if isinstance(e, dict)]
+        self.events = [e for e in (self.data.get("events") or [])
+                       if isinstance(e, dict) and _event_not_past(e)]
         deals = self.data.get("deals") or {}
         self.brands = [b for b in (deals.get("brands") or []) if isinstance(b, dict)]
         self.deals_updated = deals.get("updated") or self.updated
@@ -1837,10 +1862,26 @@ def build_bus_page(site: Site, tabs: list):
         d += f"터미널·역에서 출발하는 {'·'.join(kinds) if kinds else '시외·고속'} 노선 {fmt(len(term))}개의 행선지·요금·출발 시각도 함께 실었습니다. "
     if not (has_inter or has_train):
         d += (f"{site.label} 시외·고속버스와 기차 시간표는 아직 싣지 않았습니다. "
-              "시외버스는 출발 터미널 홈페이지나 교통 앱에서 확인하세요.")
+              "시외·고속버스 출발 시각과 예매는 버스타고·티머니GO·코버스 등 공식 예매처에서 확인하세요.")
     h1 = f"{site.label} 버스노선표 — {what_txt}"
     desc = d
     lead = d
+    # 시외·고속버스 시간표 자료가 없으면 출발 시각·예매는 공식 예매처로 안내한다 (2026-12-13)
+    if not term:
+        _ti = (site.bus or {}).get("TERM_INFO") if isinstance(site.bus, dict) else None
+        _ti = _ti if isinstance(_ti, dict) else {}
+        _info = " · ".join([x for x in (_ti.get("name"), _ti.get("addr"), _ti.get("tel")) if x])
+        _note = [f'<p class="desc">{esc("시외·고속버스 출발 시각과 예매는 버스타고·티머니GO·코버스 등 공식 예매처에서 확인하세요.")}</p>',
+                 f'<p class="desc">{esc("이 사이트는 시내버스 노선표만 정리하고 있어, 시외·고속버스 시간표는 실시간으로 바뀌는 공식 예매처 화면에서 보는 편이 정확합니다.")}</p>']
+        if _info:
+            _note.append(f'<p class="desc">{esc(_info)}</p>')
+        _note.append('<p class="links"><a href="https://www.bustago.or.kr/newweb/kr/ticket/ticket.do" target="_blank" rel="nofollow noopener">버스타고</a><a href="https://www.tmoneygo.com" target="_blank" rel="nofollow noopener">티머니GO</a><a href="https://www.kobus.co.kr/mrs/rotinf.do" target="_blank" rel="nofollow noopener">코버스</a></p>')
+        _sec = ("시외·고속버스 안내", "", "\n".join(_note))
+        _idx = next((i for i, (t, _n, _h) in enumerate(secs) if "터미널" in t), None)
+        if _idx is None:
+            secs.append(_sec)
+        else:
+            secs.insert(_idx + 1, _sec)
     body = []
     for t, note, html in secs:
         body.append(f"<h2>{esc(t)}</h2>")
